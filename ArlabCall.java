@@ -97,7 +97,7 @@ public final class ArlabCall extends Application {
         } catch(Exception ex) {ex.printStackTrace();}
         System.exit(0);
     }
-    static void relay() throws Exception {
+    static void relay(boolean demo) throws Exception {
         for(int i=0;i<30 && manager.getMode()!=AudioManager.MODE_IN_CALL;i++)
             android.os.SystemClock.sleep(100);
         if(manager.getMode()!=AudioManager.MODE_IN_CALL)throw new IllegalStateException("not in call");
@@ -125,7 +125,9 @@ public final class ArlabCall extends Application {
         new Thread(()->{
             while(manager.getMode()==AudioManager.MODE_IN_CALL) {
                 long now=android.os.SystemClock.elapsedRealtime();
-                if(now-start>90000 || now-lastFrame.get()>3500)break;
+                if((demo && now-start>90000) || now-lastFrame.get()>3500)break;
+                AudioDeviceInfo route=up.getRoutedDevice();
+                if(route==null || route.getId()!=tx.getId())break;
                 android.os.SystemClock.sleep(200);
             }
             System.exit(0);
@@ -147,7 +149,8 @@ public final class ArlabCall extends Application {
             setup();
             for(String name:new String[]{"getCallUplinkInjectionAudioTrack","getCallDownlinkExtractionAudioRecord"})
                 AudioManager.class.getMethod(name,AudioFormat.class);
-            if(args.length==1 && args[0].equals("bridge"))relay();
+            if(args.length==1 && args[0].equals("bridge"))relay(true);
+            else if(args.length==1 && args[0].equals("call"))relay(false);
             else if(args.length==1 && args[0].equals("transport-test")){
                 for(int i=0;i<54;i++)sendFrame(readFrame());
             } else check();
