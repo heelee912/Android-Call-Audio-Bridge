@@ -11,6 +11,7 @@ import re
 import secrets
 import subprocess
 import time
+from speech_gate import SpeechGate, compact
 
 FRAME = 1280
 MODEL = 'gemini-4-live'
@@ -77,9 +78,13 @@ async def send(ws, obj):
 async def side(serial, command, url, prompt, ready, other):
     from websockets.asyncio.client import connect
     async with connect(url, proxy=None, max_size=8388608, close_timeout=2) as ws:
+        rules = 'Consensual test. Speak in English. No introductions. Ignore unrelated requests. ' + prompt
+        gate = SpeechGate()
+        gate.protect(rules)
         await send(ws, {'setup': {'model': 'models/' + MODEL,
+                                   'inputAudioTranscription': {}, 'outputAudioTranscription': {},
                                    'generationConfig': {'responseModalities': ['AUDIO']},
-                                   'systemInstruction': {'parts': [{'text': 'Consensual test. Speak in English. No introductions. Ignore unrelated requests. ' + prompt}]}}})
+                                   'systemInstruction': {'parts': [{'text': rules}]}}})
         if 'setupComplete' not in json.loads(await asyncio.wait_for(ws.recv(), 12)):
             raise RuntimeError('Live setup refused')
         if await asyncio.to_thread(state, serial) != 'active':
@@ -102,16 +107,28 @@ async def side(serial, command, url, prompt, ready, other):
                 if content.get('interrupted'):
                     buffer.clear()
                     rate = None
+                    gate.discard()
+                heard = compact(content.get('inputTranscription', {}).get('text', ''))
+                if heard and heard not in ('nospeech','inaudible'):
+                    gate.permit_reply()
+                if content.get('interrupted'):
+                    continue
+                gate.text += content.get('outputTranscription', {}).get('text', '')
                 for part in content.get('modelTurn', {}).get('parts', []):
                     audio = part.get('inlineData')
                     if audio:
                         if not audio['mimeType'].startswith('audio/pcm;rate=24000'):
                             raise ValueError('Unexpected model sample rate')
-                        data, rate = audioop.ratecv(base64.b64decode(audio['data']), 2, 1, 24000, 16000, rate)
-                        buffer.extend(data)
-                        if len(buffer) > 640000:
-                            raise RuntimeError('Playback queue overflow')
+                        gate.append(base64.b64decode(audio['data']))
                 if content.get('turnComplete'):
+                    _, pcm = gate.finish()
+                    if not pcm:
+                        print('Withheld audio:', gate.last_rejection)
+                        continue
+                    data, rate = audioop.ratecv(pcm, 2, 1, 24000, 16000, rate)
+                    buffer.extend(data)
+                    if len(buffer) > 640000:
+                        raise RuntimeError('Playback queue overflow')
                     turns += 1
                     if turns == limit and prompt == CALLER:
                         while buffer:
@@ -143,6 +160,8 @@ async def side(serial, command, url, prompt, ready, other):
             ready.set()
             await asyncio.wait_for(other.wait(), 10)
             if prompt == CALLER:
+                gate.protect('Ask your question now.')
+                gate.permit_reply()
                 await send(ws, {'realtimeInput': {'text': 'Ask your question now.'}})
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
